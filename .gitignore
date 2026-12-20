@@ -1,0 +1,10 @@
+node_modules/
+# Podaci (baza, prilozi, kopije) se NE stavljaju na GitHub
+data/
+demo-data/
+data-*/
+*.db
+*.db-wal
+*.db-shm
+*.kjnb
+.env
