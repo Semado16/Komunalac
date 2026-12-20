@@ -1,26 +1,16 @@
 'use strict';
-// Šifrovana rezervna kopija baze i svih priloga (AES-256-GCM, ključ iz lozinke preko scrypt-a),
-// provjera integriteta i probni povrat u privremeni folder.
-const fs = require('node:fs');
-const path = require('node:path');
-const os = require('node:os');
+// Šifrovana rezervna kopija CIJELE baze (sve tabele + sve datoteke), AES-256-GCM s ključem iz lozinke (scrypt).
+// Provjera integriteta bez povrata i povrat u praznu bazu (scripts/restore.js).
 const crypto = require('node:crypto');
-const PizZip = require('pizzip');
-const { DatabaseSync } = require('node:sqlite');
+const zlib = require('node:zlib');
 const { AppError, audit } = require('./core');
 const { now } = require('./db');
 
-const MAGIC = Buffer.from('KJNB1');
-const DIRS = ['files', 'documents', 'templates'];
-
-function walk(dir, base = dir, out = []) {
-  if (!fs.existsSync(dir)) return out;
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) walk(p, base, out); else out.push(path.relative(base, p).split(path.sep).join('/'));
-  }
-  return out;
-}
+const MAGIC = Buffer.from('KJNB2');
+// Redoslijed poštuje strane ključeve (za povrat)
+const TABLES = ['departments', 'users', 'files', 'attachments', 'budget_accounts', 'plans', 'plan_versions', 'sameness_groups', 'plan_items',
+  'plan_item_history', 'suppliers', 'cases', 'case_steps', 'market_research', 'protocol', 'offers', 'contracts', 'invoices', 'payments',
+  'ledger', 'templates', 'documents', 'rules', 'holidays', 'deadlines', 'portal_events', 'audit_events', 'settings'];
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 
 function encrypt(buf, pass) {
@@ -31,78 +21,71 @@ function encrypt(buf, pass) {
   return Buffer.concat([MAGIC, salt, iv, c.getAuthTag(), enc]);
 }
 function decrypt(buf, pass) {
-  if (!buf.subarray(0, 5).equals(MAGIC)) throw new AppError(400, 'Datoteka nije rezervna kopija Komunalac JN');
+  if (!buf.subarray(0, 5).equals(MAGIC)) throw new AppError(400, 'Datoteka nije rezervna kopija Komunalac JN (v2)');
   const salt = buf.subarray(5, 21), iv = buf.subarray(21, 33), tag = buf.subarray(33, 49);
-  const key = crypto.scryptSync(pass, salt, 32);
-  const d = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  const d = crypto.createDecipheriv('aes-256-gcm', crypto.scryptSync(pass, salt, 32), iv);
   d.setAuthTag(tag);
   try { return Buffer.concat([d.update(buf.subarray(49)), d.final()]); }
   catch { throw new AppError(400, 'Pogrešna lozinka kopije ili oštećena datoteka'); }
 }
 
-function createBackup(db, user, pass) {
+async function createBackup(db, user, pass) {
   if (!pass || pass.length < 10) throw new AppError(400, 'Lozinka za šifrovanje kopije: najmanje 10 znakova');
-  const dir = path.join(db.dataDir, 'backups');
-  fs.mkdirSync(dir, { recursive: true });
-  const stamp = now().replace(/[:.]/g, '-');
-  const tmpDb = path.join(os.tmpdir(), `kjn-${stamp}.db`);
-  db.raw.exec(`VACUUM INTO '${tmpDb.replace(/'/g, "''")}'`);
-  const zip = new PizZip();
-  const manifest = { created_at: now(), app: 'Komunalac JN PRO', files: {} };
-  const dbBuf = fs.readFileSync(tmpDb); fs.unlinkSync(tmpDb);
-  zip.file('komunalac.db', dbBuf); manifest.files['komunalac.db'] = sha(dbBuf);
-  for (const d of DIRS) for (const rel of walk(path.join(db.dataDir, d))) {
-    const b = fs.readFileSync(path.join(db.dataDir, d, rel));
-    zip.file(`${d}/${rel}`, b); manifest.files[`${d}/${rel}`] = sha(b);
-  }
-  zip.file('manifest.json', JSON.stringify(manifest, null, 1));
-  const out = encrypt(zip.generate({ type: 'nodebuffer', compression: 'DEFLATE' }), pass);
-  const file = path.join(dir, `komunalac-jn-${stamp}.kjnb`);
-  fs.writeFileSync(file, out);
-  audit(db, user, 'BACKUP_KREIRAN', 'backups', path.basename(file), undefined, { files: Object.keys(manifest.files).length, size: out.length });
-  return { file: path.basename(file), size: out.length, files: Object.keys(manifest.files).length };
+  const dump = { app: 'Komunalac JN PRO', format: 2, created_at: now(), schema_version: (await db.get('SELECT version FROM schema_version')).version, tables: {} };
+  await db.tx(async () => {   // dosljedan snimak
+    for (const t of TABLES) {
+      const rows = await db.all(`SELECT * FROM ${t}`);
+      dump.tables[t] = t === 'files' ? rows.map(r => ({ ...r, data: Buffer.from(r.data).toString('base64'), sha256: sha(r.data) })) : rows;
+    }
+  });
+  const out = encrypt(zlib.gzipSync(Buffer.from(JSON.stringify(dump))), pass);
+  await audit(db, user, 'BACKUP_KREIRAN', 'backups', null, undefined, { files: dump.tables.files.length, size: out.length });
+  return { buffer: out, name: `komunalac-jn-${dump.created_at.replace(/[:.]/g, '-')}.kjnb` };
 }
 
-// Raspakuje kopiju u targetDir i provjerava SHA-256 svih datoteka i ispravnost baze.
-function restoreTo(buf, pass, targetDir) {
-  const zip = new PizZip(decrypt(buf, pass));
-  const manifest = JSON.parse(zip.file('manifest.json').asText());
+function readBackup(buf, pass) {
+  const dump = JSON.parse(zlib.gunzipSync(decrypt(buf, pass)).toString('utf8'));
+  if (dump.format !== 2) throw new AppError(400, 'Nepoznat format kopije');
+  return dump;
+}
+
+// Provjera bez povrata: SHA-256 svake datoteke i usklađenost s evidencijom priloga/dokumenata/predložaka
+function verifyDump(dump) {
   const bad = [];
-  fs.mkdirSync(targetDir, { recursive: true });
-  for (const [name, hash] of Object.entries(manifest.files)) {
-    const f = zip.file(name);
-    if (!f) { bad.push(`${name}: nedostaje`); continue; }
-    const b = f.asNodeBuffer();
-    if (sha(b) !== hash) bad.push(`${name}: neispravan SHA-256`);
-    const p = path.join(targetDir, name);
-    if (!path.resolve(p).startsWith(path.resolve(targetDir))) throw new AppError(400, 'Neispravna putanja u kopiji');
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, b);
+  const files = new Map(dump.tables.files.map(f => [f.path, f]));
+  for (const f of dump.tables.files) if (sha(Buffer.from(f.data, 'base64')) !== f.sha256) bad.push(`${f.path}: oštećen sadržaj`);
+  for (const t of ['attachments', 'documents', 'templates']) for (const r of dump.tables[t]) {
+    const f = files.get(r.stored_path);
+    if (!f) bad.push(`${t} ${r.id}: nedostaje datoteka`);
+    else if (f.sha256 !== r.sha256) bad.push(`${t} ${r.id}: SHA-256 se ne slaže`);
   }
-  const rdb = new DatabaseSync(path.join(targetDir, 'komunalac.db'));
-  const integrity = rdb.prepare('PRAGMA integrity_check').get().integrity_check;
-  const counts = Object.fromEntries(['plan_items', 'cases', 'documents', 'attachments', 'audit_events']
-    .map(t => [t, rdb.prepare(`SELECT COUNT(*) n FROM ${t}`).get().n]));
-  rdb.close();
-  return { created_at: manifest.created_at, files: Object.keys(manifest.files).length, bad, integrity, counts };
+  const counts = Object.fromEntries(['plan_items', 'cases', 'documents', 'attachments', 'audit_events'].map(t => [t, dump.tables[t].length]));
+  return { ok: !bad.length, created_at: dump.created_at, files: dump.tables.files.length, bad, counts };
 }
 
-function testRestore(db, user, fileName, pass) {
-  const file = path.join(db.dataDir, 'backups', path.basename(fileName));
-  if (!fs.existsSync(file)) throw new AppError(404, 'Kopija ne postoji');
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kjn-restore-'));
-  try {
-    const r = restoreTo(fs.readFileSync(file), pass, tmp);
-    audit(db, user, 'BACKUP_PROVJEREN', 'backups', fileName, undefined, { ok: !r.bad.length && r.integrity === 'ok', ...r.counts });
-    return { ok: !r.bad.length && r.integrity === 'ok', ...r };
-  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+async function testBackup(db, user, buf, pass) {
+  const r = verifyDump(readBackup(buf, pass));
+  await audit(db, user, 'BACKUP_PROVJEREN', 'backups', null, undefined, { ok: r.ok, ...r.counts });
+  return r;
 }
 
-function listBackups(db) {
-  const dir = path.join(db.dataDir, 'backups');
-  if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter(f => f.endsWith('.kjnb')).sort().reverse()
-    .map(f => ({ file: f, size: fs.statSync(path.join(dir, f)).size, created: fs.statSync(path.join(dir, f)).mtime.toISOString() }));
+// Povrat u PRAZNU bazu (nakon migracija). Koristi scripts/restore.js.
+async function restoreInto(db, buf, pass) {
+  const dump = readBackup(buf, pass);
+  const check = verifyDump(dump);
+  if (!check.ok) throw new AppError(400, 'Kopija nije ispravna: ' + check.bad.slice(0, 5).join('; '));
+  if ((await db.get('SELECT COUNT(*) n FROM users')).n > 0) throw new AppError(400, 'Ciljna baza nije prazna');
+  await db.tx(async () => {
+    await db.run('DELETE FROM settings'); await db.run('DELETE FROM holidays');
+    await db.run('DELETE FROM templates'); await db.run('DELETE FROM rules'); await db.run('DELETE FROM files');
+    for (const t of TABLES) for (const r of dump.tables[t]) {
+      const row = { ...r };
+      if (t === 'files') { row.data = Buffer.from(r.data, 'base64'); delete row.sha256; }
+      await db.insert(t, row);
+    }
+    await db.run(`SELECT setval(pg_get_serial_sequence('audit_events','id'), COALESCE((SELECT MAX(id) FROM audit_events), 1))`);
+  });
+  return check;
 }
 
-module.exports = { createBackup, restoreTo, testRestore, listBackups, encrypt, decrypt };
+module.exports = { createBackup, testBackup, restoreInto, readBackup, verifyDump, encrypt, decrypt };

@@ -69,8 +69,8 @@ async function uploadFile(file, fields = {}) {
   for (const [k, v] of Object.entries(fields)) if (v != null) fd.append(k, v);
   return api('POST', '/api/attachments', fd);
 }
-function download(url) {
-  fetch(url).then(async r => {
+function download(url, opts) {
+  fetch(url, opts).then(async r => {
     if (!r.ok) { const j = await r.json().catch(() => ({})); return toast(j.error || 'Preuzimanje nije uspjelo', 'err'); }
     const cd = r.headers.get('content-disposition') || '';
     const name = decodeURIComponent((/filename\*?=(?:UTF-8'')?"?([^";]+)/i.exec(cd) || [])[1] || 'datoteka');
@@ -178,26 +178,27 @@ function changePassword() {
 
 // ---------------- Prijava ----------------
 async function loginView() {
-  let needsSetup;
-  try { ({ needsSetup } = await get('/api/setup')); }
+  let needsSetup, tokenRequired;
+  try { ({ needsSetup, tokenRequired } = await get('/api/setup')); }
   catch (e) {
     $app.replaceChildren(h('div', { class: 'login-wrap' }, h('div', { class: 'card login' },
       h('div', { class: 'brand' }, h('div', { class: 'brand-logo' }, 'JN'), h('div', { class: 'brand-name' }, 'Komunalac JN PRO')),
       h('div', { class: 'alert err' }, 'Server aplikacije nije dostupan (', e.message, ').'),
-      h('p', { class: 'muted' }, 'Aplikacija treba Node.js server sa trajnim diskom za bazu i priloge. Statički hosting (npr. Vercel) prikazuje samo sučelje. Pokrenite je sa „npm start“ ili na hostingu sa stalnim serverom.'))));
+      h('p', { class: 'muted' }, 'Na Vercelu provjerite da je dodana baza (Storage → Neon, varijabla DATABASE_URL) i da je projekat ponovo objavljen. Lokalno pokrenite „npm start“.'))));
     return;
   }
   const err = h('div');
   const f = h('form', { class: 'card login' },
     h('div', { class: 'brand' }, h('div', { class: 'brand-logo' }, 'JN'), h('div', {}, h('div', { class: 'brand-name' }, 'Komunalac JN PRO'), h('div', { class: 'brand-sub' }, 'Javne nabavke – interna aplikacija'))),
     needsSetup ? h('div', { class: 'alert info' }, 'Prvo pokretanje: kreirajte prvi korisnički nalog (administrator i službenik za nabavke). Ostale korisnike dodajete kasnije.') : null,
+    needsSetup && tokenRequired ? fieldEl({ name: 'setup_token', label: 'Kod za postavljanje (KJN_SETUP_TOKEN iz Vercel postavki)', type: 'password', required: true }) : null,
     needsSetup ? fieldEl({ name: 'full_name', label: 'Ime i prezime', required: true }) : null,
     fieldEl({ name: 'username', label: 'Korisničko ime', required: true, autocomplete: 'username' }),
     fieldEl({ name: 'password', label: needsSetup ? 'Lozinka (najmanje 10 znakova)' : 'Lozinka', type: 'password', required: true, autocomplete: needsSetup ? 'new-password' : 'current-password' }),
     err, h('button', { class: 'primary', type: 'submit', style: 'width:100%;justify-content:center' }, needsSetup ? 'Kreiraj nalog' : 'Prijava'));
   f.addEventListener('submit', async e => {
     e.preventDefault();
-    const v = { username: f.elements.username.value.trim(), password: f.elements.password.value, full_name: f.elements.full_name?.value.trim() };
+    const v = { username: f.elements.username.value.trim(), password: f.elements.password.value, full_name: f.elements.full_name?.value.trim(), setup_token: f.elements.setup_token?.value };
     try {
       if (needsSetup) await post('/api/setup', v);
       await post('/api/login', v);
@@ -788,7 +789,7 @@ async function auditView(params) {
 // ---------------- Administracija ----------------
 async function adminView() {
   if (!has('ADMIN')) return [pageHead('Administracija'), h('div', { class: 'alert warn' }, 'Potrebna je uloga administratora.')];
-  const [users, settings, backups, depts] = await Promise.all([get('/api/users'), get('/api/settings'), get('/api/backups'), get('/api/departments')]);
+  const [users, settings, backups, depts] = await Promise.all([get('/api/users'), get('/api/settings'), Promise.resolve(null), get('/api/departments')]);
   const roleOpts = Object.entries(S.roles).map(([value, label]) => ({ value, label }));
   const addUser = () => form('Novi korisnik', [{ name: 'full_name', label: 'Ime i prezime', required: true }, { name: 'username', label: 'Korisničko ime', required: true },
     { name: 'password', label: 'Početna lozinka (min. 10 znakova)', type: 'password', required: true }, { name: 'department_id', label: 'Služba', type: 'select', options: depts.map(d => ({ value: d.id, label: d.name })) },
@@ -802,14 +803,18 @@ async function adminView() {
       { label: 'Status', render: u => u.active ? h('span', { class: 'badge ok' }, 'aktivan') : h('span', { class: 'badge grey' }, 'neaktivan') }], users, { onRow: editUser })),
     h('div', { class: 'card' }, h('h2', {}, 'Podaci o organu'), h('div', { class: 'kv' }, 'Naziv', settings.naziv_organa, 'Adresa', settings.adresa_organa, 'PDF izvoz', settings.pdf ? 'dostupan (LibreOffice)' : 'nije dostupan – instalirajte LibreOffice'),
       h('button', { class: 'small', style: 'margin-top:8px', onclick: () => form('Podaci o organu', [{ name: 'naziv_organa', label: 'Naziv', value: settings.naziv_organa }, { name: 'adresa_organa', label: 'Adresa', value: settings.adresa_organa }], v => act(() => patch('/api/settings', v), 'Sačuvano').then(render)) }, 'Izmijeni')),
-    h('div', { class: 'card' }, h('h2', {}, 'Rezervne kopije'), h('div', { class: 'alert info small' }, 'Kopija sadrži bazu i sve priloge, šifrovana je lozinkom (AES-256). Čuvajte kopije i van ovog računara. Redovno pokrenite „Probni povrat“ – kopija koja nije testirana nije kopija. Lozinku zapišite na sigurno mjesto: bez nje se kopija ne može vratiti.'),
-      h('button', { class: 'primary small', onclick: () => form('Nova rezervna kopija', [{ name: 'password', label: 'Lozinka za šifrovanje (min. 10 znakova)', type: 'password', required: true }], v => act(() => post('/api/backups', v)).then(r => { toast(`Kopija kreirana: ${r.file} (${r.files} datoteka)`, 'ok'); render(); })) }, '+ Napravi kopiju'),
-      table([{ label: 'Datoteka', key: 'file' }, { label: 'Veličina', num: true, render: b => `${(b.size / 1048576).toFixed(2)} MB` }, { label: 'Kreirana', render: b => dtt(b.created) },
-        { label: '', render: b => h('button', { class: 'small', onclick: () => form('Probni povrat', [{ name: 'password', label: 'Lozinka kopije', type: 'password', required: true }], async v => {
-          const r = await act(() => post('/api/backups/test', { file: b.file, password: v.password }));
+    h('div', { class: 'card' }, h('h2', {}, 'Rezervne kopije'), h('div', { class: 'alert info small' }, 'Kopija sadrži bazu i sve priloge, šifrovana je lozinkom (AES-256). Kopija se preuzima na vaš računar; čuvajte je i na drugom mjestu (USB, mreža). Redovno pokrenite „Probni povrat“ – kopija koja nije testirana nije kopija. Lozinku zapišite na sigurno mjesto: bez nje se kopija ne može vratiti.'),
+      h('div', { class: 'actions' },
+        h('button', { class: 'primary small', onclick: () => form('Nova rezervna kopija', [{ name: 'password', label: 'Lozinka za šifrovanje (min. 10 znakova)', type: 'password', required: true }], async v => {
+          download('/api/backups', { method: 'POST', headers: { 'X-Requested-With': 'kjn', 'Content-Type': 'application/json' }, body: JSON.stringify(v) });
+          toast('Kopija se priprema i preuzima na ovaj računar (.kjnb).', 'ok');
+        }) }, '⇩ Napravi i preuzmi kopiju'),
+        h('button', { class: 'small', onclick: () => form('Probni povrat (provjera kopije)', [{ name: 'file', label: 'Datoteka kopije (.kjnb)', type: 'file', accept: '.kjnb', required: true, raw: true }, { name: 'password', label: 'Lozinka kopije', type: 'password', required: true }], async v => {
+          const fd = new FormData(); fd.append('file', v.file); fd.append('password', v.password);
+          const r = await act(() => api('POST', '/api/backups/test', fd));
           modal('Rezultat probnog povrata', h('div', {}, h('div', { class: `alert ${r.ok ? 'ok' : 'err'}` }, r.ok ? 'Kopija je ispravna i može se vratiti.' : 'Kopija NIJE ispravna!'),
-            h('div', { class: 'kv' }, 'Datoteka u kopiji', r.files, 'Integritet baze', r.integrity, ...Object.entries(r.counts).flat()), r.bad.length ? h('ul', {}, r.bad.map(x => h('li', {}, x))) : null));
-        }) }, 'Probni povrat') }], backups, { empty: 'Nema kopija' })),
+            h('div', { class: 'kv' }, 'Kreirana', dtt(r.created_at), 'Datoteka u kopiji', r.files, ...Object.entries(r.counts).flat()), r.bad.length ? h('ul', {}, r.bad.map(x => h('li', {}, x))) : null));
+        }) }, 'Probni povrat'))),
   ];
 }
 

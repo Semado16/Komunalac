@@ -127,8 +127,8 @@ function totals(rows) {
 }
 
 const COMPARE_FIELDS = ['name', 'cpv', 'procedure_type', 'contract_type', 'estimated_value', 'funding_source', 'account_code', 'planned_start', 'planned_end'];
-function diffRows(db, planId, rows) {
-  const existing = new Map(db.all('SELECT * FROM plan_items WHERE plan_id = ?', planId).map(i => [`${i.category}|${i.rbr}`, i]));
+async function diffRows(db, planId, rows) {
+  const existing = new Map((await db.all('SELECT * FROM plan_items WHERE plan_id = ?', planId)).map(i => [`${i.category}|${i.rbr}`, i]));
   const out = { NEW: [], CHANGED: [], UNCHANGED: [], MISSING: [] };
   const seen = new Set();
   for (const r of rows) {
@@ -143,58 +143,58 @@ function diffRows(db, planId, rows) {
   return out;
 }
 
-function snapshot(db, planId) {
-  return db.all(`SELECT category, rbr, name, cpv, procedure_type, contract_type, estimated_value, funding_source, account_code,
+async function snapshot(db, planId) {
+  return await db.all(`SELECT category, rbr, name, cpv, procedure_type, contract_type, estimated_value, funding_source, account_code,
                  planned_start, planned_end, status FROM plan_items WHERE plan_id = ? ORDER BY category, rbr`, planId);
 }
-function createVersion(db, user, planId, kind, { label, reason, basis, attachmentId, snapshotRows } = {}) {
-  const no = (db.get('SELECT MAX(version_no) m FROM plan_versions WHERE plan_id = ?', planId).m || 0) + 1;
+async function createVersion(db, user, planId, kind, { label, reason, basis, attachmentId, snapshotRows } = {}) {
+  const no = ((await db.get('SELECT MAX(version_no) m FROM plan_versions WHERE plan_id = ?', planId)).m || 0) + 1;
   const row = { id: uuid(), plan_id: planId, version_no: no, kind, label: label ?? null, reason: reason ?? null, basis: basis ?? null,
-    source_attachment_id: attachmentId ?? null, snapshot_json: JSON.stringify(snapshotRows ?? snapshot(db, planId)),
+    source_attachment_id: attachmentId ?? null, snapshot_json: JSON.stringify(snapshotRows ?? await snapshot(db, planId)),
     created_by: user?.id, created_at: now() };
-  db.insert('plan_versions', row);
-  audit(db, user, 'PLAN_VERZIJA', 'plan_versions', row.id, undefined, { kind, version_no: no, label, reason, basis });
+  await db.insert('plan_versions', row);
+  await audit(db, user, 'PLAN_VERZIJA', 'plan_versions', row.id, undefined, { kind, version_no: no, label, reason, basis });
   return row;
 }
 
-function deptId(db, name) {
+async function deptId(db, name) {
   if (!name) return null;
-  const d = db.get('SELECT id FROM departments WHERE name = ?', name);
+  const d = await db.get('SELECT id FROM departments WHERE name = ?', name);
   if (d) return d.id;
-  const id = uuid(); db.insert('departments', { id, name }); return id;
+  const id = uuid(); await db.insert('departments', { id, name }); return id;
 }
-function accountId(db, year, code, source) {
+async function accountId(db, year, code, source) {
   if (!code) return null;
-  const a = db.get('SELECT id FROM budget_accounts WHERE year = ? AND code = ? AND COALESCE(funding_source,\'\') = COALESCE(?,\'\')', year, code, source);
+  const a = await db.get('SELECT id FROM budget_accounts WHERE year = ? AND code = ? AND COALESCE(funding_source,\'\') = COALESCE(?,\'\')', year, code, source);
   return a?.id ?? null;
 }
 
 // mode: 'PLAN' (unos u plan) ili 'PORTAL' (samo dokaz i poređenje, bez promjene stavki)
-function commit(db, user, { planId, parsed, mode, applyChanges, reason, basis, attachmentId, label }) {
-  const plan = db.get('SELECT * FROM plans WHERE id = ?', planId);
+async function commit(db, user, { planId, parsed, mode, applyChanges, reason, basis, attachmentId, label }) {
+  const plan = await db.get('SELECT * FROM plans WHERE id = ?', planId);
   if (!plan) throw new AppError(404, 'Plan ne postoji');
   if (parsed.errors.some(e => /duplikat/.test(e.message))) throw new AppError(400, 'Datoteka sadrži duplikate; ispravite prije uvoza.');
-  return db.tx(() => {
+  return await db.tx(async () => {
     if (mode === 'PORTAL') {
       const snap = parsed.rows.map(r => ({ category: r.category, rbr: r.rbr, name: r.name, cpv: r.cpv, procedure_type: r.procedure_type,
         contract_type: r.contract_type, estimated_value: r.estimated_value, planned_start: r.planned_start, planned_end: r.planned_end }));
-      const v = createVersion(db, user, planId, 'PORTAL', { label: label || 'Objavljeni plan (portal)', reason, attachmentId, snapshotRows: snap });
+      const v = await createVersion(db, user, planId, 'PORTAL', { label: label || 'Objavljeni plan (portal)', reason, attachmentId, snapshotRows: snap });
       return { version: v, inserted: 0, updated: 0 };
     }
-    const diff = diffRows(db, planId, parsed.rows);
+    const diff = await diffRows(db, planId, parsed.rows);
     if (diff.CHANGED.length && applyChanges && !reason) throw new AppError(400, 'Za primjenu izmjena postojećih stavki obavezan je razlog (i osnov ako je plan usvojen).');
     if (diff.CHANGED.length && applyChanges && plan.status === 'USVOJEN' && !basis)
       throw new AppError(400, 'Plan je usvojen: izmjena zahtijeva osnov (npr. odluka Nadzornog odbora).');
-    const version = createVersion(db, user, planId, diff.NEW.length && !diff.CHANGED.length && !diff.UNCHANGED.length ? 'UVOZ' : 'IZMJENA',
+    const version = await createVersion(db, user, planId, diff.NEW.length && !diff.CHANGED.length && !diff.UNCHANGED.length ? 'UVOZ' : 'IZMJENA',
       { label: label || 'Uvoz iz Excela', reason, basis, attachmentId, snapshotRows: [] });
     let inserted = 0, updated = 0;
     for (const r of diff.NEW) {
       const id = uuid();
-      db.insert('plan_items', {
+      await db.insert('plan_items', {
         id, plan_id: planId, category: r.category, rbr: r.rbr, name: r.name, cpv: r.cpv, procedure_type: r.procedure_type,
         contract_type: r.contract_type, lots: r.lots, duration: r.duration, estimated_value: r.estimated_value,
-        funding_source: r.funding_source, account_code: r.account_code, budget_account_id: accountId(db, plan.year, r.account_code, r.funding_source),
-        department_id: deptId(db, r.department), responsible: r.responsible, planned_start: r.planned_start, planned_end: r.planned_end,
+        funding_source: r.funding_source, account_code: r.account_code, budget_account_id: await accountId(db, plan.year, r.account_code, r.funding_source),
+        department_id: await deptId(db, r.department), responsible: r.responsible, planned_start: r.planned_start, planned_end: r.planned_end,
         note: r.note, portal_ref: r.portal_ref, status: 'PLANIRANO', created_at: now(), updated_at: now(),
       });
       inserted++;
@@ -203,15 +203,15 @@ function commit(db, user, { planId, parsed, mode, applyChanges, reason, basis, a
       const patch = { updated_at: now() };
       for (const c of r.changes) {
         patch[c.field] = c.new;
-        db.insert('plan_item_history', { id: uuid(), plan_item_id: r.id, plan_version_id: version.id, field: c.field,
+        await db.insert('plan_item_history', { id: uuid(), plan_item_id: r.id, plan_version_id: version.id, field: c.field,
           old_value: c.old == null ? null : String(c.old), new_value: String(c.new), reason, basis: basis ?? null, user_id: user?.id, at: now() });
       }
-      db.update('plan_items', r.id, patch);
+      await db.update('plan_items', r.id, patch);
       updated++;
     }
     // snimak stanja NAKON uvoza
-    db.update('plan_versions', version.id, { snapshot_json: JSON.stringify(snapshot(db, planId)) });
-    audit(db, user, 'PLAN_UVOZ', 'plans', planId, undefined, { inserted, updated, unchanged: diff.UNCHANGED.length, skippedChanges: applyChanges ? 0 : diff.CHANGED.length }, reason);
+    await db.update('plan_versions', version.id, { snapshot_json: JSON.stringify(await snapshot(db, planId)) });
+    await audit(db, user, 'PLAN_UVOZ', 'plans', planId, undefined, { inserted, updated, unchanged: diff.UNCHANGED.length, skippedChanges: applyChanges ? 0 : diff.CHANGED.length }, reason);
     return { version, inserted, updated, unchanged: diff.UNCHANGED.length, notApplied: applyChanges ? 0 : diff.CHANGED.length };
   });
 }

@@ -1,9 +1,8 @@
 'use strict';
 // Početni podaci: matrica pravila (pragovi i rokovi), državni praznici, osnovni predlošci, podaci o organu.
-const fs = require('node:fs');
-const path = require('node:path');
 const { now, uuid } = require('./db');
 const { BASE_TEMPLATES, buildDocx, sha256 } = require('./docgen');
+const storage = require('./storage');
 
 const RULES = [
   // Pragovi (feninzi, bez PDV-a)
@@ -33,11 +32,11 @@ const ORG = {
   adresa_organa: 'Gradačac',
 };
 
-function seed(db) {
-  db.tx(() => {
+async function seed(db) {
+  await db.tx(async () => {
     for (const r of RULES) {
-      if (db.get('SELECT 1 FROM rules WHERE code = ?', r.code)) continue;
-      db.insert('rules', {
+      if (await db.get('SELECT 1 FROM rules WHERE code = ?', r.code)) continue;
+      await db.insert('rules', {
         id: uuid(), kind: r.kind, code: r.code, name: r.name, article: r.article, source: r.source,
         version: '1.0', valid_from: '2024-01-01', procedure_type: r.procedure_type ?? null, trigger_event: r.trigger_event ?? null,
         days: r.days ?? null, calc: r.days != null ? 'KALENDARSKI' : null, shift_to_workday: r.shift_to_workday ?? 1,
@@ -45,21 +44,20 @@ function seed(db) {
       });
     }
     for (const y of [2026, 2027, 2028]) for (const [md, name] of FIXED_HOLIDAYS) {
-      db.run('INSERT OR IGNORE INTO holidays(date,name) VALUES(?,?)', `${y}-${md}`, name);
+      await db.run('INSERT INTO holidays(date,name) VALUES(?,?) ON CONFLICT DO NOTHING', `${y}-${md}`, name);
     }
-    for (const [k, v] of Object.entries(ORG)) if (db.setting(k) === undefined) db.setting(k, v);
+    for (const [k, v] of Object.entries(ORG)) if (await db.setting(k) === undefined) await db.setting(k, v);
+    await seedTemplates(db);
   });
-  seedTemplates(db);
 }
 
-function seedTemplates(db) {
-  fs.mkdirSync(path.join(db.dataDir, 'templates'), { recursive: true });
+async function seedTemplates(db) {
   for (const t of BASE_TEMPLATES) {
-    if (db.get('SELECT 1 FROM templates WHERE code = ?', t.code)) continue;
+    if (await db.get('SELECT 1 FROM templates WHERE code = ?', t.code)) continue;
     const buf = buildDocx(t.body());
-    const stored = `templates/${t.code}_v1.0.docx`;   // relativno u odnosu na data folder
-    fs.writeFileSync(path.join(db.dataDir, stored), buf);
-    db.insert('templates', {
+    const stored = `templates/${t.code}_v1.0.docx`;
+    await storage.writeRel(db, stored, buf);
+    await db.insert('templates', {
       id: uuid(), code: t.code, name: t.name, procedure_type: t.procedure_type, subject_type: null,
       version: '1.0', valid_from: '2024-01-01', approved_by: null, source: 'Osnovni predložak aplikacije',
       provisional: 1, required_fields: JSON.stringify(t.required), stored_path: stored, sha256: sha256(buf),

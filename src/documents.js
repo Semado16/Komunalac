@@ -11,16 +11,16 @@ const fmtDate = d => (d ? d.slice(0, 10).split('-').reverse().join('.') + '.' : 
 const fmtDateTime = d => (d ? `${fmtDate(d)} ${d.slice(11, 16)}` : '');
 const SOURCE = { EMAIL: 'E-mail upit', PONUDA_PDF: 'Ponuda/PDF', WEB: 'Web stranica', KATALOG: 'Katalog/cjenovnik', TELEFON: 'Telefonski upit', RANIJI_UGOVOR: 'Raniji ugovor' };
 
-function buildData(db, caseId, extra = {}) {
-  const ctx = caseContext(db, caseId);
+async function buildData(db, caseId, extra = {}) {
+  const ctx = await caseContext(db, caseId);
   const c = ctx.case, it = ctx.item;
-  const user = c.responsible_user_id ? db.get('SELECT full_name FROM users WHERE id = ?', c.responsible_user_id) : null;
+  const user = c.responsible_user_id ? await db.get('SELECT full_name FROM users WHERE id = ?', c.responsible_user_id) : null;
   const sel = ctx.offers.find(o => o.id === c.selected_offer_id);
   const k = ctx.contracts[0];
   const invitation = ctx.protocol.filter(p => p.direction === 'IZLAZ').at(-1);
   const dl = ctx.deadlines.find(d => d.rule_code === 'DS_PRIJEM_PONUDA' && d.status !== 'OTKAZAN');
   const data = {
-    naziv_organa: db.setting('naziv_organa'), adresa_organa: db.setting('adresa_organa'),
+    naziv_organa: await db.setting('naziv_organa'), adresa_organa: await db.setting('adresa_organa'),
     datum: fmtDate(now()), broj_protokola: '________',
     predmet_naziv: c.title, predmet_id: c.case_no, godina: String(c.year), plan_oznaka: `${CAT_LABEL[it.category]} ${it.rbr}`,
     cpv: it.cpv || '', vrsta_postupka: 'Direktni sporazum',
@@ -49,8 +49,8 @@ function buildData(db, caseId, extra = {}) {
   return { data, ctx };
 }
 
-function activeTemplate(db, code) {
-  const t = db.get(`SELECT * FROM templates WHERE code = ? AND active = 1 AND valid_from <= ? ORDER BY valid_from DESC, created_at DESC LIMIT 1`, code, now().slice(0, 10));
+async function activeTemplate(db, code) {
+  const t = await db.get(`SELECT * FROM templates WHERE code = ? AND active = 1 AND valid_from <= ? ORDER BY valid_from DESC, created_at DESC LIMIT 1`, code, now().slice(0, 10));
   if (!t) throw new AppError(404, `Nema aktivnog predloška ${code}`);
   return t;
 }
@@ -59,58 +59,64 @@ function missingFields(required, data) {
   return required.filter(f => { const v = data[f]; return Array.isArray(v) ? v.length === 0 : !v || !String(v).trim(); });
 }
 
-function generate(db, user, caseId, code, extra, reason) {
-  return db.tx(() => {
-    const t = activeTemplate(db, code);
-    const { data, ctx } = buildData(db, caseId, extra);
+async function generate(db, user, caseId, code, extra, reason) {
+  return await db.tx(async () => {
+    const t = await activeTemplate(db, code);
+    const { data, ctx } = await buildData(db, caseId, extra);
     const missing = missingFields(JSON.parse(t.required_fields), data);
     if (missing.length) throw new AppError(400, 'Dokument se ne može generisati – nedostaju podaci (nema izjava bez dokaza):', missing);
     const prev = ctx.documents.filter(d => d.code === code && d.status !== 'ZAMIJENJEN');
     if (prev.some(d => d.status !== 'NACRT') && !reason) throw new AppError(400, 'Postoji finalizovana verzija; nova verzija zahtijeva razlog izmjene');
-    for (const d of prev) db.update('documents', d.id, { status: 'ZAMIJENJEN' });
-    const revision = (db.get('SELECT MAX(revision) m FROM documents WHERE case_id = ? AND code = ?', caseId, code).m || 0) + 1;
-    const buf = render(storage.readRel(db, t.stored_path), data);
+    for (const d of prev) await db.update('documents', d.id, { status: 'ZAMIJENJEN' });
+    const revision = ((await db.get('SELECT MAX(revision) m FROM documents WHERE case_id = ? AND code = ?', caseId, code)).m || 0) + 1;
+    const buf = render(await storage.readRel(db, t.stored_path), data);
     const rel = `documents/${ctx.case.case_no}/${code}_r${revision}.docx`;
-    storage.writeRel(db, rel, buf);
+    await storage.writeRel(db, rel, buf);
     const row = { id: uuid(), case_id: caseId, template_id: t.id, code, title: t.name, revision, status: 'NACRT', stored_path: rel,
       sha256: sha256(buf), data_json: JSON.stringify(data), reason: reason || null, created_by: user.id, created_at: now() };
-    db.insert('documents', row);
-    audit(db, user, 'DOKUMENT_GENERISAN', 'documents', row.id, undefined, { code, revision, template: `${t.code} v${t.version}` }, reason);
+    await db.insert('documents', row);
+    await audit(db, user, 'DOKUMENT_GENERISAN', 'documents', row.id, undefined, { code, revision, template: `${t.code} v${t.version}` }, reason);
     return row;
   });
 }
 
-function finalize(db, user, docId) {
-  const d = db.get('SELECT * FROM documents WHERE id = ?', docId);
+async function finalize(db, user, docId) {
+  const d = await db.get('SELECT * FROM documents WHERE id = ?', docId);
   if (!d) throw new AppError(404, 'Dokument ne postoji');
   if (d.status !== 'NACRT') throw new AppError(400, 'Finalizovati se može samo nacrt');
-  if (storage.sha256(storage.readRel(db, d.stored_path)) !== d.sha256) throw new AppError(409, 'Datoteka nacrta je izmijenjena van aplikacije – generišite ponovo');
-  db.update('documents', docId, { status: 'FINALIZOVAN', finalized_by: user.id, finalized_at: now() });
-  audit(db, user, 'DOKUMENT_FINALIZOVAN', 'documents', docId, { status: 'NACRT' }, { status: 'FINALIZOVAN', sha256: d.sha256 });
+  if (storage.sha256(await storage.readRel(db, d.stored_path)) !== d.sha256) throw new AppError(409, 'Datoteka nacrta je izmijenjena van aplikacije – generišite ponovo');
+  await db.update('documents', docId, { status: 'FINALIZOVAN', finalized_by: user.id, finalized_at: now() });
+  await audit(db, user, 'DOKUMENT_FINALIZOVAN', 'documents', docId, { status: 'NACRT' }, { status: 'FINALIZOVAN', sha256: d.sha256 });
 }
 
-function attachSigned(db, user, docId, attachmentId) {
-  const d = db.get('SELECT * FROM documents WHERE id = ?', docId);
+async function attachSigned(db, user, docId, attachmentId) {
+  const d = await db.get('SELECT * FROM documents WHERE id = ?', docId);
   if (!d) throw new AppError(404, 'Dokument ne postoji');
   if (d.status !== 'FINALIZOVAN') throw new AppError(400, 'Potpisani sken se prilaže na finalizovani dokument');
-  db.update('documents', docId, { status: 'POTPISAN', signed_attachment_id: attachmentId });
-  audit(db, user, 'DOKUMENT_POTPISAN', 'documents', docId, undefined, { attachmentId });
+  await db.update('documents', docId, { status: 'POTPISAN', signed_attachment_id: attachmentId });
+  await audit(db, user, 'DOKUMENT_POTPISAN', 'documents', docId, undefined, { attachmentId });
 }
 
-function pdfOf(db, docId) {
-  const d = db.get('SELECT * FROM documents WHERE id = ?', docId);
+async function pdfOf(db, docId) {
+  const d = await db.get('SELECT * FROM documents WHERE id = ?', docId);
   if (!d) throw new AppError(404, 'Dokument ne postoji');
-  const pdf = toPdf(storage.abs(db, d.stored_path));
-  if (!pdf) throw new AppError(501, 'PDF izvoz zahtijeva instaliran LibreOffice (besplatan). Do tada otvorite DOCX i odštampajte u PDF.');
-  return pdf;
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kjn-pdf-'));
+  try {
+    const docx = path.join(tmp, 'dokument.docx');
+    fs.writeFileSync(docx, await storage.readRel(db, d.stored_path));
+    const pdf = toPdf(docx);
+    if (!pdf) throw new AppError(501, 'PDF izvoz zahtijeva LibreOffice (lokalna instalacija). Na Vercelu otvorite DOCX i odštampajte u PDF.');
+    return fs.readFileSync(pdf);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 
 // ---- Kontrola konzistentnosti stvarnog predloška/dokumenta (npr. TD, nacrt ugovora) u odnosu na predmet ----
 const STOP = new Set(['nabavka', 'nabavke', 'usluge', 'usluga', 'radovi', 'radova', 'robe', 'potrebe', 'materijal', 'materijala', 'opreme', 'oprema', 'održavanje', 'odrzavanje', 'sredstva', 'sredstava', 'ostalo', 'ostale', 'ostali']);
 const words = s => String(s || '').toLowerCase().match(/[a-zčćžšđ]{5,}/g) || [];
 
-function checkConsistency(db, caseId, buf) {
-  const ctx = caseContext(db, caseId);
+async function checkConsistency(db, caseId, buf) {
+  const ctx = await caseContext(db, caseId);
   const text = docxText(buf);
   const lower = text.toLowerCase();
   const issues = [];
@@ -132,7 +138,7 @@ function checkConsistency(db, caseId, buf) {
   const ownHits = [...own].filter(w => lower.includes(w));
   if (own.size && !ownHits.length) issues.push({ type: 'NAZIV', severity: 'greška', text: `Dokument ne spominje ključne riječi naziva predmeta („${ctx.case.title}“).` });
   // Predmeti iz drugih stavki plana (npr. „mini bager“ u ugovoru za vozilo)
-  const others = db.all('SELECT category, rbr, name FROM plan_items WHERE plan_id = ? AND id <> ?', ctx.item.plan_id, ctx.item.id);
+  const others = await db.all('SELECT category, rbr, name FROM plan_items WHERE plan_id = ? AND id <> ?', ctx.item.plan_id, ctx.item.id);
   for (const o of others) {
     const distinct = words(o.name).filter(w => !STOP.has(w) && !own.has(w));
     const hit = distinct.filter(w => new RegExp(`\\b${w}`, 'i').test(lower));
@@ -152,17 +158,17 @@ function checkConsistency(db, caseId, buf) {
   return { issues, stats: { dates: dates.length, years: [...years.keys()], chars: text.length } };
 }
 
-function importTemplate(db, user, { code, name, version, valid_from, source, approved_by, buffer, filename, required_fields }) {
+async function importTemplate(db, user, { code, name, version, valid_from, source, approved_by, buffer, filename, required_fields }) {
   if (!code || !name || !version || !valid_from) throw new AppError(400, 'Kod, naziv, verzija i datum važenja su obavezni');
   const tags = templateTags(buffer);
   const required = required_fields?.length ? required_fields : tags.filter(t => !['naziv_organa', 'adresa_organa', 'datum', 'broj_protokola'].includes(t));
   const rel = `templates/${code}_v${version}_${storage.safeName(filename)}`;
-  storage.writeRel(db, rel, buffer);
+  await storage.writeRel(db, rel, buffer);
   const row = { id: uuid(), code, name, procedure_type: 'DIREKTNI', subject_type: null, version, valid_from, approved_by: approved_by || null,
     source: source || 'Službeni obrazac', provisional: approved_by ? 0 : 1, required_fields: JSON.stringify(required),
     stored_path: rel, sha256: sha256(buffer), active: 1, created_at: now() };
-  db.insert('templates', row);
-  audit(db, user, 'PREDLOZAK_UVEZEN', 'templates', row.id, undefined, { code, version, valid_from, tags });
+  await db.insert('templates', row);
+  await audit(db, user, 'PREDLOZAK_UVEZEN', 'templates', row.id, undefined, { code, version, valid_from, tags });
   return { ...row, tags };
 }
 

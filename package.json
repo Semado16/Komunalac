@@ -9,14 +9,16 @@
     "test": "node --test test/*.test.js"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=20"
   },
   "license": "UNLICENSED",
   "type": "commonjs",
   "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "docxtemplater": "^3.71.3",
     "express": "^4.22.3",
     "multer": "^2.5.0",
+    "pg": "^8.23.1",
     "pizzip": "^3.3.0"
   }
 }
