@@ -178,7 +178,15 @@ function changePassword() {
 
 // ---------------- Prijava ----------------
 async function loginView() {
-  const { needsSetup } = await get('/api/setup');
+  let needsSetup;
+  try { ({ needsSetup } = await get('/api/setup')); }
+  catch (e) {
+    $app.replaceChildren(h('div', { class: 'login-wrap' }, h('div', { class: 'card login' },
+      h('div', { class: 'brand' }, h('div', { class: 'brand-logo' }, 'JN'), h('div', { class: 'brand-name' }, 'Komunalac JN PRO')),
+      h('div', { class: 'alert err' }, 'Server aplikacije nije dostupan (', e.message, ').'),
+      h('p', { class: 'muted' }, 'Aplikacija treba Node.js server sa trajnim diskom za bazu i priloge. Statički hosting (npr. Vercel) prikazuje samo sučelje. Pokrenite je sa „npm start“ ili na hostingu sa stalnim serverom.'))));
+    return;
+  }
   const err = h('div');
   const f = h('form', { class: 'card login' },
     h('div', { class: 'brand' }, h('div', { class: 'brand-logo' }, 'JN'), h('div', {}, h('div', { class: 'brand-name' }, 'Komunalac JN PRO'), h('div', { class: 'brand-sub' }, 'Javne nabavke – interna aplikacija'))),
