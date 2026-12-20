@@ -26,28 +26,26 @@ priprema dokumente, prati novac i rokove i čuva revizijski trag.
 **Dolazi u MVP 2:** konkurentski i otvoreni postupak, komisija i izjave, tehnički redovi i bodovanje, odluke i žalbe, TD predlošci.
 **MVP 3:** LOT-ovi, okvirni sporazumi, posebni postupci, e-aukcija, izvještaji, napredni izvještaji.
 
-## Objava na Vercelu
+## Objava na serveru (hosting)
 
-Aplikacija koristi bazu **PostgreSQL**. Na Vercelu se baza dodaje jednom, a zatim se svaka objava sa GitHuba automatski povezuje s njom.
+Aplikacija koristi bazu **PostgreSQL**. Potrebno je na serveru podesiti:
 
-1. Vercel → projekat **komunalac** → **Storage** → **Create Database** → **Neon (Postgres)** → povežite s projektom.
-   Vercel sam doda varijablu `DATABASE_URL`.
-2. Vercel → **Settings → Environment Variables** → dodajte `KJN_SETUP_TOKEN` = dugačak tajni kod (npr. 20+ nasumičnih znakova).
-   Bez ovog koda niko ne može kreirati prvi (administratorski) nalog na javnoj adresi.
-3. **Deployments → Redeploy** (ili novi push na GitHub).
-4. Otvorite adresu aplikacije, upišite kod iz koraka 2 i kreirajte prvi nalog. Ostale korisnike dodaje administrator.
+| Varijabla | Značenje |
+|---|---|
+| `DATABASE_URL` | adresa Postgres baze (obavezno) |
+| `KJN_SETUP_TOKEN` | neobavezno: tajni kod koji se traži pri kreiranju prvog naloga |
 
-Šta se čuva gdje: sve evidencije **i sve datoteke** (prilozi, dokumenti, predlošci) su u bazi. Na Vercelu nema lokalnog diska.
+Pri prvom otvaranju aplikacija sama kreira tabele i osnovna pravila, a zatim nudi kreiranje prvog (administratorskog) naloga.
+Ostale korisnike dodaje administrator. Sve evidencije **i sve datoteke** (prilozi, dokumenti, predlošci) čuvaju se u bazi,
+pa server ne treba trajni disk. Na hostingu sa serverskim funkcijama `api/index.js` je ulaz za `/api`, a `public/` je web sučelje.
 
-Ograničenja Vercela:
-- jedan upload ili preuzimanje može imati najviše oko **4,5 MB** (veće skenove smanjite ili podijelite);
-- **PDF izvoz** nije dostupan (nema LibreOffice) – preuzmite DOCX i odštampajte u PDF;
-- rezervna kopija preko aplikacije radi do ~4 MB; veću napravite skriptom (vidi niže).
+Na hostingu sa serverskim funkcijama jedan upload ili preuzimanje može imati najviše oko **4,5 MB**, a PDF izvoz nije dostupan
+(preuzmite DOCX i odštampajte u PDF).
 
 ## Lokalno pokretanje
 
 Potreban je **Node.js 22 ili noviji** (https://nodejs.org). Bez `DATABASE_URL` aplikacija koristi ugrađeni Postgres (PGlite)
-u folderu `data/pg`, pa nije potrebna nikakva dodatna instalacija. Sa `DATABASE_URL` radi nad istom bazom kao Vercel.
+u folderu `data/pg`, pa nije potrebna nikakva dodatna instalacija. Sa `DATABASE_URL` radi nad zadatom Postgres bazom.
 
 ```powershell
 npm install
@@ -69,14 +67,14 @@ Pristupni podaci za obuku nalaze se u `demo-data/PRISTUP_OBUKA.txt`. Obuka nikad
 
 ### PDF
 
-Lokalno: za izvoz u PDF instalirajte besplatni LibreOffice. Aplikacija ga sama pronalazi (ili putanju zadajte u `SOFFICE_PATH`). Na Vercelu PDF izvoz nije dostupan.
+Lokalno: za izvoz u PDF instalirajte besplatni LibreOffice. Aplikacija ga sama pronalazi (ili putanju zadajte u `SOFFICE_PATH`). Na hostingu bez LibreOffice-a PDF izvoz nije dostupan.
 
 ### Rezervne kopije i povrat
 
 U meniju „Administracija → Rezervne kopije“ napravite šifrovanu kopiju (AES-256, sve tabele i sve datoteke); ona se preuzima
 na vaš računar. „Probni povrat“ provjerava preuzetu kopiju (lozinka, SHA-256 svake datoteke). Lozinku čuvajte na sigurnom mjestu.
 
-Kopija iz komandne linije (npr. velike baze na Neonu; `DATABASE_URL` kopirate iz Vercel postavki):
+Kopija iz komandne linije (npr. velike baze; `DATABASE_URL` je adresa baze sa servera):
 
 ```powershell
 $env:KJN_BACKUP_PASSWORD = "lozinka-kopije"; $env:DATABASE_URL = "postgres://..."; node scripts/backup.js kopije
@@ -90,7 +88,7 @@ $env:KJN_BACKUP_PASSWORD = "lozinka-kopije"; node scripts/restore.js kopije\kopi
 
 ### Rad u mreži
 
-Lokalno aplikacija radi samo na ovom računaru (`127.0.0.1`). Za pristup s drugih računara koristite Vercel objavu (HTTPS je uključen)
+Lokalno aplikacija radi samo na ovom računaru (`127.0.0.1`). Za pristup s drugih računara koristite objavu na serveru (HTTPS)
 ili lokalni server s `--host=0.0.0.0` **isključivo iza HTTPS-a**. Ako je `KJN_SETUP_TOKEN` postavljen, i lokalno se traži pri kreiranju prvog naloga.
 
 ## Testovi
@@ -99,7 +97,7 @@ ili lokalni server s `--host=0.0.0.0` **isključivo iza HTTPS-a**. Ako je `KJN_S
 npm test
 ```
 
-Testovi se izvršavaju na ugrađenom Postgresu (isti SQL kao na Neonu) i pokrivaju scenarije prihvata iz specifikacije: uvoz (isti R.br. u Robama i Uslugama, ponovni uvoz, duplikati),
+Testovi se izvršavaju na ugrađenom Postgresu (isti SQL kao na serveru) i pokrivaju scenarije prihvata iz specifikacije: uvoz (isti R.br. u Robama i Uslugama, ponovni uvoz, duplikati),
 Robe 2 (6.000 → rezervacija → ugovor 5.400 → slobodno 600 → isporuka 2.000 → preostalo 3.400), Usluge 28 i istovrsnost
 preko 10.000 KM, zakašnjela ponuda, ponovljeni poziv, poništenje, raskid i korekcija, kontrola TD-a za vozilo, nepromjenjiv
 revizijski trag i povrat rezervne kopije.
@@ -108,8 +106,8 @@ revizijski trag i povrat rezervne kopije.
 
 ```
 server.js            lokalno pokretanje
-api/index.js         ulaz za Vercel (serverska funkcija za /api)
-vercel.json          Vercel podešavanja (public/ kao web, /api/* u funkciju)
+api/index.js         ulaz za hosting sa serverskim funkcijama (/api)
+vercel.json          podešavanja hostinga (public/ kao web, /api/* u funkciju)
 src/db.js            PostgreSQL / PGlite, šema i migracije
 src/core.js          novac, revizijski trag, finansijska kontrola, pragovi, rokovi
 src/importer.js      uvoz plana, verzije, poređenje

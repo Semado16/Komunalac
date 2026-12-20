@@ -1,11 +1,11 @@
 'use strict';
-// Ulaz za Vercel: sve /api/* rute idu u ovu serversku funkciju (vidi vercel.json).
-// Baza: Postgres iz DATABASE_URL (Vercel → Storage → Neon postavlja ovu varijablu).
+// Ulaz za hosting sa serverskim funkcijama: sve /api/* rute idu u ovu funkciju.
+// Baza: Postgres iz varijable DATABASE_URL.
 const { open } = require('../src/db');
 const { seed } = require('../src/seed');
 const { createApp } = require('../src/app');
 
-// Neon/Vercel postavlja DATABASE_URL ili POSTGRES_URL; ako je pri povezivanju zadat prefiks (npr. STORAGE), ime je STORAGE_URL / STORAGE_DATABASE_URL.
+// Adresa baze: DATABASE_URL ili POSTGRES_URL; podržana su i imena s prefiksom (npr. STORAGE_URL).
 function findDbUrl() {
   const env = process.env;
   if (env.DATABASE_URL) return env.DATABASE_URL;
@@ -22,8 +22,7 @@ function getApp() {
       const url = findDbUrl();
       if (!url) {
         const seen = Object.keys(process.env).filter(k => /DATABASE|POSTGRES|^PG|NEON/i.test(k));
-        throw new Error('Nije podešena baza. U Vercel projektu dodajte Neon (Storage → Create Database → Connect Project, ' +
-          'označite Production), zatim Deployments → Redeploy. ' +
+        throw new Error('Nije podešena baza (varijabla DATABASE_URL na serveru). ' +
           (seen.length ? `Pronađene varijable: ${seen.join(', ')}.` : 'Projekat trenutno nema nijednu varijablu za bazu.'));
       }
       const db = await open({ url });

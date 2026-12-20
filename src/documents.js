@@ -106,7 +106,7 @@ async function pdfOf(db, docId) {
     const docx = path.join(tmp, 'dokument.docx');
     fs.writeFileSync(docx, await storage.readRel(db, d.stored_path));
     const pdf = toPdf(docx);
-    if (!pdf) throw new AppError(501, 'PDF izvoz zahtijeva LibreOffice (lokalna instalacija). Na Vercelu otvorite DOCX i odštampajte u PDF.');
+    if (!pdf) throw new AppError(501, 'PDF izvoz nije dostupan na ovom serveru (potreban je LibreOffice). Preuzmite DOCX i odštampajte ga u PDF.');
     return fs.readFileSync(pdf);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }

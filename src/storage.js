@@ -1,6 +1,6 @@
 'use strict';
 // Repozitorij datoteka: sadržaj u tabeli files (Postgres), metapodaci i SHA-256 u attachments/documents/templates.
-// Radi isto lokalno i na Vercelu (nema lokalnog diska).
+// Radi isto lokalno i na hostingu bez trajnog diska.
 const crypto = require('node:crypto');
 const { now, uuid } = require('./db');
 const { audit, AppError } = require('./core');

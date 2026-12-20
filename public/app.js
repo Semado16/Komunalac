@@ -184,14 +184,14 @@ async function loginView() {
     $app.replaceChildren(h('div', { class: 'login-wrap' }, h('div', { class: 'card login' },
       h('div', { class: 'brand' }, h('div', { class: 'brand-logo' }, 'JN'), h('div', { class: 'brand-name' }, 'Komunalac JN PRO')),
       h('div', { class: 'alert err' }, 'Server aplikacije nije dostupan (', e.message, ').'),
-      h('p', { class: 'muted' }, 'Na Vercelu provjerite da je dodana baza (Storage → Neon, varijabla DATABASE_URL) i da je projekat ponovo objavljen. Lokalno pokrenite „npm start“.'))));
+      h('p', { class: 'muted' }, 'Pokušajte ponovo za nekoliko minuta. Ako se poruka ponavlja, obavijestite administratora aplikacije.'))));
     return;
   }
   const err = h('div');
   const f = h('form', { class: 'card login' },
     h('div', { class: 'brand' }, h('div', { class: 'brand-logo' }, 'JN'), h('div', {}, h('div', { class: 'brand-name' }, 'Komunalac JN PRO'), h('div', { class: 'brand-sub' }, 'Javne nabavke – interna aplikacija'))),
     needsSetup ? h('div', { class: 'alert info' }, 'Prvo pokretanje: kreirajte prvi korisnički nalog (administrator i službenik za nabavke). Ostale korisnike dodajete kasnije.') : null,
-    needsSetup && tokenRequired ? fieldEl({ name: 'setup_token', label: 'Kod za postavljanje (KJN_SETUP_TOKEN iz Vercel postavki)', type: 'password', required: true }) : null,
+    needsSetup && tokenRequired ? fieldEl({ name: 'setup_token', label: 'Kod za postavljanje (dobijate ga od administratora servera)', type: 'password', required: true }) : null,
     needsSetup ? fieldEl({ name: 'full_name', label: 'Ime i prezime', required: true }) : null,
     fieldEl({ name: 'username', label: 'Korisničko ime', required: true, autocomplete: 'username' }),
     fieldEl({ name: 'password', label: needsSetup ? 'Lozinka (najmanje 10 znakova)' : 'Lozinka', type: 'password', required: true, autocomplete: needsSetup ? 'new-password' : 'current-password' }),

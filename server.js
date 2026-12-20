@@ -1,6 +1,6 @@
 'use strict';
 // Lokalno pokretanje. Bez DATABASE_URL koristi se ugrađeni Postgres (PGlite) u folderu podataka.
-// Sa DATABASE_URL (npr. Neon) aplikacija radi nad istom bazom kao i na Vercelu.
+// Sa DATABASE_URL aplikacija radi nad zadatom Postgres bazom (kao na serveru).
 const path = require('node:path');
 const { open } = require('./src/db');
 const { seed } = require('./src/seed');

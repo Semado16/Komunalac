@@ -29,7 +29,7 @@ function sendFile(res, buf, name, mime) {
 function createApp(db) {
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);   // Vercel / reverzni proxy: ispravan req.secure i IP
+  app.set('trust proxy', 1);   // iza reverznog proxyja / hostinga: ispravan req.secure i IP
   app.use(express.json({ limit: '5mb' }));
   app.use((req, res, next) => {
     res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
@@ -70,12 +70,11 @@ function createApp(db) {
   };
 
   // ---- Prijava i postavljanje ----
-  app.get('/api/setup', h(async () => ({ needsSetup: !await db.get('SELECT 1 FROM users LIMIT 1'), tokenRequired: !!process.env.KJN_SETUP_TOKEN || !!process.env.VERCEL })));
+  app.get('/api/setup', h(async () => ({ needsSetup: !await db.get('SELECT 1 FROM users LIMIT 1'), tokenRequired: !!process.env.KJN_SETUP_TOKEN })));
   app.post('/api/setup', h(async req => {
     if (await db.get('SELECT 1 FROM users LIMIT 1')) throw new AppError(400, 'Aplikacija je već postavljena');
-    // Na javnom serveru prvi nalog smije kreirati samo onaj ko zna KJN_SETUP_TOKEN (postavlja se u Vercel postavkama)
+    // Ako je na serveru postavljen KJN_SETUP_TOKEN, prvi nalog smije kreirati samo onaj ko zna taj kod
     const token = process.env.KJN_SETUP_TOKEN;
-    if (process.env.VERCEL && !token) throw new AppError(403, 'Na serveru nije postavljen KJN_SETUP_TOKEN (Vercel → Settings → Environment Variables).');
     if (token && !crypto.timingSafeEqual(crypto.createHash('sha256').update(String(req.body.setup_token || '')).digest(), crypto.createHash('sha256').update(token).digest()))
       throw new AppError(403, 'Pogrešan kod za postavljanje (KJN_SETUP_TOKEN)');
     const u = await auth.createUser(db, null, { ...req.body, roles: ['ADMIN', 'SLUZBENIK', 'FINANSIJE', 'PROTOKOL', 'SLUZBA', 'DIREKTOR'] });
@@ -518,7 +517,7 @@ function createApp(db) {
   app.post('/api/backups', need('ADMIN'), h(async (req, res) => {
     const b = await backup.createBackup(db, req.user, req.body.password);
     if (process.env.VERCEL && b.buffer.length > 4.3 * 1048576)
-      throw new AppError(413, 'Kopija je veća od 4,3 MB, a Vercel ne dozvoljava veći odgovor. Napravite kopiju skriptom: node scripts/backup.js (vidi README).');
+      throw new AppError(413, 'Kopija je veća od 4,3 MB, što server ne može poslati odjednom. Napravite kopiju skriptom: node scripts/backup.js (vidi README).');
     sendFile(res, b.buffer, b.name, 'application/octet-stream');
   }));
   app.post('/api/backups/test', need('ADMIN'), upload.single('file'), h(async req => {

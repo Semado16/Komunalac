@@ -1,5 +1,5 @@
 'use strict';
-// Šifrovana rezervna kopija iz komandne linije (npr. za Neon bazu, bez ograničenja veličine odgovora na Vercelu).
+// Šifrovana rezervna kopija iz komandne linije (za bilo koju Postgres bazu, bez ograničenja veličine).
 // Upotreba: KJN_BACKUP_PASSWORD=... DATABASE_URL=postgres://... node scripts/backup.js [izlazni-folder]
 //           ili lokalno: KJN_BACKUP_PASSWORD=... node scripts/backup.js [izlazni-folder] --data=data
 const fs = require('node:fs');

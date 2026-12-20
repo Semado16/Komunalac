@@ -1,6 +1,6 @@
 'use strict';
 // Baza podataka: PostgreSQL.
-//  - Na Vercelu / serveru: pravi Postgres (npr. Neon) preko DATABASE_URL.
+//  - Na serveru: pravi Postgres preko DATABASE_URL.
 //  - Lokalno i u testovima: ugrađeni Postgres (PGlite) u folderu podataka – ista SQL šema i ponašanje.
 // Svi iznosi se čuvaju kao CIJELI BROJ FENINGA (1 KM = 100 feninga). Datoteke (prilozi, dokumenti) su u tabeli files.
 const crypto = require('node:crypto');
